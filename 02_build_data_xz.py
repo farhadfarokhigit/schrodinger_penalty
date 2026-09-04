@@ -38,9 +38,11 @@ penalty spot, the endpoint and the recorded flight time determine the
 initial velocity in closed form under the drag-free kinematics of eqs (1)
 and (3):
 
-    vx = (x1 - x0)/t,   vy = (y1 - y0)/t,   vz = (z1 + g t^2 / 2)/t
+    v_y = (x1 - x0)/t,   v_x = (y1 - y0)/t,   v_z = (z1 + g t^2 / 2)/t
 
-and the ball reaches the plane at t_g = (120 - x0)/vx. Equivalently,
+in the paper's notation, where v_y is the forward speed toward the goal.
+(StatsBomb's first coordinate is the pitch axis, which is the paper's y.)
+The ball reaches the plane at t_g = (120 - x0)/v_y. Equivalently,
 eq. (3) gives v_z = v_y z/d + g d/2 v_y, which on substituting
 T = d/v_y from eq. (1) is v_z = z/T + g T/2 -- the same expression. This
 therefore uses the manuscript's own kinematics rather than a new model.
@@ -50,22 +52,19 @@ uniform, so it follows from geometry. Time enters only through the height,
 and the lateral correction is the larger one (mean 0.174 m against roughly
 0.03 m), so most of the correction carries no timing assumption.
 
-The alternative of simply dropping intercepted records was considered and
-rejected: it discards 21% of the sample and conditions it on the
-goalkeeper having failed to intercept, since keepers reach central
-attempts more often (dropped records average 2.22 m lateral displacement
-against 2.49 m for those retained). For the record, fitted coefficients
-move by under 4% between the two treatments, so this choice does not
-change the conclusions -- it avoids having to defend a selection effect.
-Setting MODE = 'exclude' below reproduces that comparison.
+Simply dropping intercepted records would discard 21% of the sample and
+condition it on the goalkeeper having failed to intercept, since keepers
+reach central attempts more often (such records average 2.22 m lateral
+displacement against 2.49 m for those retained). Propagating them avoids
+that selection effect.
 
-Attempts recorded as striking the frame ('Post') are held out under both
-modes: the endpoint is the point of contact with the post or crossbar
-rather than a free-flight endpoint, and under the raw filter they split
-23 inside the frame and 26 outside on rounding alone.
+Attempts recorded as striking the frame ('Post') are held out: the
+endpoint is the point of contact with the post or crossbar rather than a
+free-flight endpoint, and under the raw filter they split 23 inside the
+frame and 26 outside on rounding alone.
 
-Records whose flight time is missing, zero, or implies a speed outside
-MIN_VX to MAX_VX are dropped rather than patched with an assumed speed.
+Records whose flight time is missing, zero, or implies a forward speed
+outside MIN_VY to MAX_VY are dropped rather than patched with an assumed speed.
 The bounds are a judgement, not a derivation: they exist to catch
 durations that plainly do not describe ball flight. They affect ~0.7% of
 records; the count is reported so it can be stated in Methods.
@@ -93,10 +92,6 @@ velocities of 16.5-19.1 m/s are reported by Timmis, Turner & van Paridon
 import json
 import numpy as np
 
-MODE = 'extrapolate'          # the treatment used in the paper.
-                              # 'exclude' drops intercepted records instead,
-                              # retained only to reproduce the robustness check.
-
 YARD_TO_M = 0.9144
 G = 9.81
 GOAL_LINE_X = 120.0
@@ -104,28 +99,33 @@ GOAL_CENTRE_Y = 40.0
 GOAL_Y_MIN, GOAL_Y_MAX = 36.0, 44.0
 GOAL_Z_MIN, GOAL_Z_MAX = 0.0, 2.67
 LAUNCH_HEIGHT = 0.0           # m; the ball leaves the ground, as in eq. (3)
-MIN_VX, MAX_VX = 12.0, 40.0   # m/s, plausibility filter on recovered speed
+MIN_VY, MAX_VY = 12.0, 40.0   # m/s, plausibility filter on forward speed
 
 
 def initial_velocity(location, end, duration):
-    """Initial velocity (m/s) in closed form, or None if unusable."""
+    """Initial velocity (m/s) in closed form, or None if unusable.
+
+    Returned as (v_y, v_x, v_z) in the notation of the paper: v_y forward
+    toward the goal, v_x lateral, v_z vertical. Note StatsBomb's first
+    coordinate is the pitch axis, which is the paper's y.
+    """
     if not duration or duration <= 0:
         return None
     sx, sy = location[0], location[1]
     t = float(duration)
-    vx = (end[0] - sx) * YARD_TO_M / t
-    vy = (end[1] - sy) * YARD_TO_M / t
-    vz = (end[2] * YARD_TO_M - LAUNCH_HEIGHT + 0.5 * G * t * t) / t
-    return (vx, vy, vz) if MIN_VX <= vx <= MAX_VX else None
+    v_y = (end[0] - sx) * YARD_TO_M / t
+    v_x = (end[1] - sy) * YARD_TO_M / t
+    v_z = (end[2] * YARD_TO_M - LAUNCH_HEIGHT + 0.5 * G * t * t) / t
+    return (v_y, v_x, v_z) if MIN_VY <= v_y <= MAX_VY else None
 
 
 def propagate_to_plane(location, velocity):
     """Crossing point at the goal plane, in yards, as (y, z_yards)."""
     sx, sy = location[0], location[1]
-    vx, vy, vz = velocity
-    t_g = (GOAL_LINE_X - sx) * YARD_TO_M / vx
-    y_g = sy + vy * t_g / YARD_TO_M
-    z_g = LAUNCH_HEIGHT + vz * t_g - 0.5 * G * t_g * t_g
+    v_y, v_x, v_z = velocity
+    t_g = (GOAL_LINE_X - sx) * YARD_TO_M / v_y
+    y_g = sy + v_x * t_g / YARD_TO_M
+    z_g = LAUNCH_HEIGHT + v_z * t_g - 0.5 * G * t_g * t_g
     return y_g, z_g / YARD_TO_M
 
 
@@ -145,8 +145,6 @@ def penalty_to_xz(p):
 
     if end[0] == GOAL_LINE_X:
         y, z, status = end[1], end[2], 'goal_plane'
-    elif MODE == 'exclude':
-        return None, None, False, 'intercepted'
     else:
         v = initial_velocity(p['location'], end, p.get('duration'))
         if v is None:
@@ -160,9 +158,8 @@ def penalty_to_xz(p):
 
 def build_data_xz(penalties):
     rows, players, matches, sources = [], [], [], []
-    n = {k: 0 for k in ('no_height', 'frame_contact', 'intercepted',
-                        'no_flight_time', 'off_target',
-                        'goal_plane', 'extrapolated')}
+    n = {k: 0 for k in ('no_height', 'frame_contact', 'no_flight_time',
+                        'off_target', 'goal_plane', 'extrapolated')}
 
     for p in penalties:
         x_m, z_m, on_target, status = penalty_to_xz(p)
@@ -182,16 +179,12 @@ def build_data_xz(penalties):
     print(f"total penalty records: {len(penalties)}")
     print(f"  no height component (dropped): {n['no_height']}")
     print(f"  frame contact 'Post' (held out): {n['frame_contact']}")
-    if MODE == 'exclude':
-        print(f"  intercepted before goal plane (dropped): {n['intercepted']}")
-    else:
-        print(f"  intercepted, recovered by extrapolation: {n['extrapolated']}")
-        print(f"  intercepted, no usable flight time (dropped): {n['no_flight_time']}")
+    print(f"  intercepted, recovered by extrapolation: {n['extrapolated']}")
+    print(f"  intercepted, no usable flight time (dropped): {n['no_flight_time']}")
     print(f"  off-target (excluded, execution error): {n['off_target']}")
     print(f"  on-target (kept): {len(data)}")
-    if MODE != 'exclude':
-        print(f"    of which reached the goal plane as recorded: {n['goal_plane']}")
-        print(f"    of which propagated from an interception:    {n['extrapolated']}")
+    print(f"    of which reached the goal plane as recorded: {n['goal_plane']}")
+    print(f"    of which propagated from an interception:    {n['extrapolated']}")
     return data, players, matches, sources
 
 
@@ -207,11 +200,11 @@ def report_speeds(penalties):
         if v is None:
             unusable += 1
             continue
-        vx, vy, vz = v
-        vh = np.hypot(vx, vy)
+        v_y, v_x, v_z = v
+        vh = np.hypot(v_y, v_x)
         (plane if end[0] == GOAL_LINE_X else inter).append(vh)
-        speed.append(np.hypot(vh, vz))
-        elev.append(np.degrees(np.arctan2(vz, vh)))
+        speed.append(np.hypot(vh, v_z))
+        elev.append(np.degrees(np.arctan2(v_z, vh)))
         times.append(float(p['duration']))
 
     speed, elev, times = map(np.array, (speed, elev, times))
@@ -222,7 +215,7 @@ def report_speeds(penalties):
     print("  duration only removes a record if it was intercepted.")
     print(f"  velocity recovered      {len(speed)}")
     print(f"  no usable flight time   {unusable}  "
-          f"(missing, or outside {MIN_VX:.0f}-{MAX_VX:.0f} m/s)")
+          f"(missing, or outside {MIN_VY:.0f}-{MAX_VY:.0f} m/s)")
     print(f"  launch speed          mean {speed.mean():.2f}  "
           f"median {np.median(speed):.2f}  sd {speed.std():.2f} m/s")
     print(f"  launch elevation      mean {elev.mean():.1f}  "
@@ -245,11 +238,10 @@ if __name__ == '__main__':
     with open('penalties_raw.json') as f:
         penalties = json.load(f)
 
-    if MODE != 'exclude' and not any(p.get('duration') for p in penalties):
+    if not any(p.get('duration') for p in penalties):
         raise SystemExit(
-            "penalties_raw.json has no `duration` field, which "
-            "MODE='extrapolate' requires.\nRe-run the revised "
-            "01_fetch_penalties.py, or set MODE = 'exclude'.")
+            "penalties_raw.json has no `duration` field, which the endpoint "
+            "correction requires.\nRe-run the revised 01_fetch_penalties.py.")
 
     data_xz, players, matches, sources = build_data_xz(penalties)
     np.save('data_xz.npy', data_xz)
