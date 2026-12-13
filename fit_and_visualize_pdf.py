@@ -9,7 +9,7 @@ ground state of
 on the goal rectangle Omega = [-3.66, 3.66] x [0, 2.44] (metres), with
 
     V(x,z) = a*U_phys(x,z) - bx*(x-x0)^2 - bz*(z-z0)^2
-    U_phys(x,z) = (g/2) * [ sqrt(d^2+x^2+z^2) + z ]
+    U_phys(x,z) = (m*g/2) * [ sqrt(d^2+x^2+z^2) + z ]
 
 Boundary conditions: u=0 (Dirichlet) at the posts and crossbar; a reflecting
 (Neumann) condition du/dz=0 at the ground.
@@ -33,6 +33,7 @@ import matplotlib.pyplot as plt
 # 1. Physical constants and grid setup
 # ----------------------------------------------------------------------
 g = 9.81      # m/s^2
+m = 0.43      # ball mass, kg
 d = 11.0      # penalty-spot-to-goal-line distance, m
 a_half = 3.66 # goal half-width, m
 b_height = 2.44  # crossbar height, m
@@ -52,7 +53,7 @@ Nx, Nz = len(xi), len(zi)
 cellsize = dx * dz
 
 Xg, Zg = np.meshgrid(xi, zi, indexing='ij')
-U_phys = (g / 2.0) * (np.sqrt(d**2 + Xg**2 + Zg**2) + Zg)
+U_phys = (m * g / 2.0) * (np.sqrt(d**2 + Xg**2 + Zg**2) + Zg)
 
 # 1D second-difference operators
 Lx = np.zeros((Nx, Nx))
@@ -75,6 +76,12 @@ for j in range(Nz):
 
 Lap = np.kron(Lx, np.eye(Nz)) + np.kron(np.eye(Nx), Lz)  # 2D discrete Laplacian
 
+# The Neumann ghost-point row makes Lap non-symmetric; weighting the ground
+# row by 1/2 restores symmetry (generalised problem H u = kappa W u) and
+# gives trapezoidal quadrature weights for normalisation.
+W = np.ones((Nx, Nz)); W[:, 0] = 0.5
+Wv = W.flatten()
+
 
 def full_grid_density(psi2):
     """Embed the interior-grid density into the full grid, zero at the
@@ -87,10 +94,10 @@ def full_grid_density(psi2):
 def solve_ground_state(V):
     """Solve for the ground state of H = -Lap + (1/4)*diag(V), return the
     normalised density xi = u^2 on the interior grid."""
-    H = -Lap + np.diag(0.25 * V.flatten())
-    vals, vecs = eigh(H, subset_by_index=[0, 0])
+    H = -(Wv[:, None] * Lap) + np.diag(Wv * 0.25 * V.flatten())
+    vals, vecs = eigh(H, np.diag(Wv), subset_by_index=[0, 0])
     psi2 = (vecs[:, 0] ** 2).reshape(Nx, Nz)
-    psi2 /= psi2.sum() * cellsize
+    psi2 /= (psi2 * W).sum() * cellsize
     return psi2
 
 
@@ -151,57 +158,54 @@ def fit_and_report(data_xz, x0_start=(2.56, 64.5, 0.0, 1.05)):
 
 
 # ----------------------------------------------------------------------
-# 3. Visualization: three separate single-panel PDFs (density, x-marginal,
-#    z-marginal), data vs. fitted model only
+# 3. Visualization: one 2x2 PDF (observed density, fitted density,
+#    x-marginal, z-marginal)
 # ----------------------------------------------------------------------
-def make_figure(data_xz, th,
-                 out_density='fig_density.pdf',
-                 out_marg_x='fig_marginal_x.pdf',
-                 out_marg_z='fig_marginal_z.pdf'):
+def make_figure(data_xz, th, out='fig_fit.pdf'):
+    """2x2 figure: (a) observed density as a 2D histogram, (b) fitted
+    density, on a shared square-root colour scale, (c) lateral and
+    (d) height marginals."""
     bx, bz, x0, z0 = th
     V = A_FIXED * U_phys - bx * (Xg - x0)**2 - bz * (Zg - z0)**2
-    psi2 = solve_ground_state(V)
-    grid = full_grid_density(psi2)
+    grid = full_grid_density(solve_ground_state(V))
 
     marg_x = grid.sum(axis=1) * dz
     marg_x /= marg_x.sum() * dx
     marg_z = grid.sum(axis=0) * dx
     marg_z /= marg_z.sum() * dz
 
-    # (a) fitted density
-    fig, ax = plt.subplots(figsize=(6.2, 4.6))
-    im = ax.imshow(grid.T, origin='lower', extent=[-a_half, a_half, 0, b_height],
-                    aspect='auto', cmap='viridis')
-    ax.scatter(data_xz[:, 0], data_xz[:, 1], s=4, c='white', alpha=0.3, edgecolors='none')
-    ax.set_xlabel('x, lateral offset (m)'); ax.set_ylabel('z, height (m)')
-    ax.set_title(f'Fitted density; n={len(data_xz)} penalties')
-    plt.colorbar(im, ax=ax)
-    plt.tight_layout()
-    plt.savefig(out_density)
-    plt.close(fig)
-    print(f'saved {out_density}')
+    # observed density: 18 x 12 bins (~0.41 m x 0.20 m) over the goal mouth
+    H, _, _ = np.histogram2d(data_xz[:, 0], data_xz[:, 1], bins=[18, 12],
+                             range=[[-a_half, a_half], [0, b_height]], density=True)
+    norm = matplotlib.colors.PowerNorm(0.5, vmin=0, vmax=max(H.max(), grid.max()))
+    extent = [-a_half, a_half, 0, b_height]
 
-    # (b) lateral marginal
-    fig, ax = plt.subplots(figsize=(5, 4.6))
+    fig = plt.figure(figsize=(11, 8.4), layout='constrained')
+    top, bot = fig.subfigures(2, 1)
+    axt, axb = top.subplots(1, 2), bot.subplots(1, 2)
+    for ax, img, title, interp in [(axt[0], H, '(a) Observed density', 'nearest'),
+                                   (axt[1], grid, '(b) Fitted density (Schr\u00f6dinger)', 'bilinear')]:
+        im = ax.imshow(img.T, origin='lower', extent=extent, aspect='auto',
+                       cmap='viridis', norm=norm, interpolation=interp)
+        ax.set_xlabel('x, lateral offset (m)'); ax.set_ylabel('z, height (m)')
+        ax.set_title(title)
+    top.colorbar(im, ax=axt, label=r'probability density (m$^{-2}$)')
+
+    ax = axb[0]
     ax.hist(data_xz[:, 0], bins=26, density=True, alpha=0.4, color='gray', label='data')
-    ax.plot(x_full, marg_x, color='tab:red', lw=2.4, label='fitted model')
+    ax.plot(x_full, marg_x, color='tab:red', lw=2.4, label='Schr\u00f6dinger model')
     ax.set_xlabel('x (m)'); ax.set_ylabel('probability density')
-    ax.set_title('Lateral marginal'); ax.legend(fontsize=9)
-    plt.tight_layout()
-    plt.savefig(out_marg_x)
-    plt.close(fig)
-    print(f'saved {out_marg_x}')
+    ax.set_title('(c) Lateral marginal'); ax.legend(fontsize=9)
 
-    # (c) height marginal
-    fig, ax = plt.subplots(figsize=(5, 4.6))
+    ax = axb[1]
     ax.hist(data_xz[:, 1], bins=20, density=True, alpha=0.4, color='gray', label='data')
-    ax.plot(z_full, marg_z, color='tab:red', lw=2.4, label='fitted model')
+    ax.plot(z_full, marg_z, color='tab:red', lw=2.4, label='Schr\u00f6dinger model')
     ax.set_xlabel('z (m)'); ax.set_ylabel('probability density')
-    ax.set_title('Height marginal'); ax.legend(fontsize=9)
-    plt.tight_layout()
-    plt.savefig(out_marg_z)
+    ax.set_title('(d) Height marginal'); ax.legend(fontsize=9)
+
+    plt.savefig(out)
     plt.close(fig)
-    print(f'saved {out_marg_z}')
+    print(f'saved {out}')
 
 
 # ----------------------------------------------------------------------

@@ -17,7 +17,7 @@ has the classic Gibbs/Boltzmann form:
 with the same effective potential as the Schroedinger version:
 
     V(x,z) = a*U_phys(x,z) - bx*(x-x0)^2 - bz*(z-z0)^2
-    U_phys(x,z) = (g/2) * [ sqrt(d^2+x^2+z^2) + z ]
+    U_phys(x,z) = (m*g/2) * [ sqrt(d^2+x^2+z^2) + z ]
 
 `a` is fixed at 1 (as in the main analysis for a fair comparison); 
 (bx, bz, x0, z0) are fit jointly by maximum likelihood, using the same 
@@ -60,6 +60,7 @@ import matplotlib.pyplot as plt
 # 1. Physical constants and grid
 # ----------------------------------------------------------------------
 g = 9.81         # m/s^2
+m = 0.43         # ball mass, kg
 d = 11.0         # penalty-spot-to-goal-line distance, m
 a_half = 3.66    # goal half-width, m
 b_height = 2.44  # crossbar height, m
@@ -75,7 +76,7 @@ cellsize = dx * dz
 # No interior/boundary split needed here -- there's no PDE and no Dirichlet
 # condition to carve out, so we evaluate directly on the full grid.
 Xg, Zg = np.meshgrid(x_full, z_full, indexing='ij')
-U_phys = (g / 2.0) * (np.sqrt(d**2 + Xg**2 + Zg**2) + Zg)
+U_phys = (m * g / 2.0) * (np.sqrt(d**2 + Xg**2 + Zg**2) + Zg)
 
 
 def build_V(a, bx, bz, x0, z0):
@@ -160,56 +161,53 @@ def fit_and_report(data_xz, x0_start=(0.5, 0.5, 0.0, 1.05)):
 
 
 # ----------------------------------------------------------------------
-# 3. Visualization: same three-panel layout as the Schroedinger version,
-#    written to separate files so both can be generated side by side
+# 3. Visualization: same 2x2 layout as the Schroedinger version,
+#    written to a separate file so both can be compared side by side
 # ----------------------------------------------------------------------
-def make_figure(data_xz, th,
-                 out_density='fig_density_entropy.pdf',
-                 out_marg_x='fig_marginal_x_entropy.pdf',
-                 out_marg_z='fig_marginal_z_entropy.pdf'):
+def make_figure(data_xz, th, out='fig_fit_entropy.pdf'):
+    """2x2 figure: (a) observed density as a 2D histogram, (b) fitted
+    density, on a shared square-root colour scale, (c) lateral and
+    (d) height marginals."""
     bx, bz, x0, z0 = th
-    V = build_V(A_FIXED, bx, bz, x0, z0)
-    grid = solve_maxent_density(V)
+    grid = solve_maxent_density(build_V(A_FIXED, bx, bz, x0, z0))
 
     marg_x = grid.sum(axis=1) * dz
     marg_x /= marg_x.sum() * dx
     marg_z = grid.sum(axis=0) * dx
     marg_z /= marg_z.sum() * dz
 
-    # (a) fitted density
-    fig, ax = plt.subplots(figsize=(6.2, 4.6))
-    im = ax.imshow(grid.T, origin='lower', extent=[-a_half, a_half, 0, b_height],
-                    aspect='auto', cmap='viridis')
-    ax.scatter(data_xz[:, 0], data_xz[:, 1], s=4, c='white', alpha=0.3, edgecolors='none')
-    ax.set_xlabel('x, lateral offset (m)'); ax.set_ylabel('z, height (m)')
-    ax.set_title(f'Fitted density (max-entropy); n={len(data_xz)} penalties')
-    plt.colorbar(im, ax=ax)
-    plt.tight_layout()
-    plt.savefig(out_density)
-    plt.close(fig)
-    print(f'saved {out_density}')
+    # observed density: 18 x 12 bins (~0.41 m x 0.20 m) over the goal mouth
+    H, _, _ = np.histogram2d(data_xz[:, 0], data_xz[:, 1], bins=[18, 12],
+                             range=[[-a_half, a_half], [0, b_height]], density=True)
+    norm = matplotlib.colors.PowerNorm(0.5, vmin=0, vmax=max(H.max(), grid.max()))
+    extent = [-a_half, a_half, 0, b_height]
 
-    # (b) lateral marginal
-    fig, ax = plt.subplots(figsize=(5, 4.6))
+    fig = plt.figure(figsize=(11, 8.4), layout='constrained')
+    top, bot = fig.subfigures(2, 1)
+    axt, axb = top.subplots(1, 2), bot.subplots(1, 2)
+    for ax, img, title, interp in [(axt[0], H, '(a) Observed density', 'nearest'),
+                                   (axt[1], grid, '(b) Fitted density (max-entropy)', 'bilinear')]:
+        im = ax.imshow(img.T, origin='lower', extent=extent, aspect='auto',
+                       cmap='viridis', norm=norm, interpolation=interp)
+        ax.set_xlabel('x, lateral offset (m)'); ax.set_ylabel('z, height (m)')
+        ax.set_title(title)
+    top.colorbar(im, ax=axt, label=r'probability density (m$^{-2}$)')
+
+    ax = axb[0]
     ax.hist(data_xz[:, 0], bins=26, density=True, alpha=0.4, color='gray', label='data')
-    ax.plot(x_full, marg_x, color='tab:red', lw=2.4, label='fitted model')
+    ax.plot(x_full, marg_x, color='tab:red', lw=2.4, label='max-entropy model')
     ax.set_xlabel('x (m)'); ax.set_ylabel('probability density')
-    ax.set_title('Lateral marginal (max-entropy)'); ax.legend(fontsize=9)
-    plt.tight_layout()
-    plt.savefig(out_marg_x)
-    plt.close(fig)
-    print(f'saved {out_marg_x}')
+    ax.set_title('(c) Lateral marginal'); ax.legend(fontsize=9)
 
-    # (c) height marginal
-    fig, ax = plt.subplots(figsize=(5, 4.6))
+    ax = axb[1]
     ax.hist(data_xz[:, 1], bins=20, density=True, alpha=0.4, color='gray', label='data')
-    ax.plot(z_full, marg_z, color='tab:red', lw=2.4, label='fitted model')
+    ax.plot(z_full, marg_z, color='tab:red', lw=2.4, label='max-entropy model')
     ax.set_xlabel('z (m)'); ax.set_ylabel('probability density')
-    ax.set_title('Height marginal (max-entropy)'); ax.legend(fontsize=9)
-    plt.tight_layout()
-    plt.savefig(out_marg_z)
+    ax.set_title('(d) Height marginal'); ax.legend(fontsize=9)
+
+    plt.savefig(out)
     plt.close(fig)
-    print(f'saved {out_marg_z}')
+    print(f'saved {out}')
 
 
 # ----------------------------------------------------------------------
@@ -221,3 +219,12 @@ if __name__ == '__main__':
 
     theta, nll, se = fit_and_report(data_xz)
     make_figure(data_xz, theta)
+
+    # Robustness check: let a vary as well (the max-entropy model's most
+    # favourable setting), warm-started from the a=1 fit.
+    nll_a = lambda p: nll_from_grid(solve_maxent_density(build_V(*p)), data_xz)
+    res = minimize(nll_a, (1.0, *theta), method='Nelder-Mead',
+                   bounds=[(0.0, 60.0), B_BOUNDS, B_BOUNDS, X0_BOUNDS, Z0_BOUNDS],
+                   options={'xatol': 1e-5, 'fatol': 1e-4, 'maxiter': 4000, 'maxfev': 6000})
+    print('free a: a = %.3f, bx = %.3f, bz = %.3f, x0 = %.4f, z0 = %.4f, -log L = %.2f'
+          % (*res.x, res.fun))

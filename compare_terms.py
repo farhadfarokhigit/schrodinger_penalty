@@ -2,7 +2,7 @@
 Compare cost-function specifications by negative log-likelihood.
 
 Common setup: goal rectangle Omega = [-3.66,3.66] x [0,2.44] (m),
-U_phys(x,z) = (g/2)[sqrt(d^2+x^2+z^2)+z], V(x,z) = a*U_phys - bx*(x-x0)^2 - bz*(z-z0)^2.
+U_phys(x,z) = (m*g/2)[sqrt(d^2+x^2+z^2)+z], V(x,z) = a*U_phys - bx*(x-x0)^2 - bz*(z-z0)^2.
 
 IMPORTANT: a, bx, bz are all non-negative by construction (a is an energy
 weight; bx=lambda*(1-wx)^2 and bz=lambda*(1-wz)^2 are lambda>0 times a
@@ -27,6 +27,7 @@ import pandas as pd
 
 # ---------------- shared grid / physics ----------------
 g, d = 9.81, 11.0
+m = 0.43  # ball mass, kg
 a_half, b_height = 3.66, 2.44
 nx, nz = 39, 26
 x_full = np.linspace(-a_half, a_half, nx)
@@ -36,7 +37,7 @@ dx = x_full[1]-x_full[0]; dz = z_full[1]-z_full[0]
 Nx, Nz = len(xi_), len(zi_)
 cellsize = dx*dz
 Xg, Zg = np.meshgrid(xi_, zi_, indexing='ij')
-U_phys = (g/2.0)*(np.sqrt(d**2+Xg**2+Zg**2)+Zg)
+U_phys = (m*g/2.0)*(np.sqrt(d**2+Xg**2+Zg**2)+Zg)
 
 Lx = np.zeros((Nx,Nx))
 for i in range(Nx):
@@ -51,6 +52,9 @@ for j in range(Nz):
         Lz[j,j-1]=1.0/dz**2
         if j<Nz-1: Lz[j,j+1]=1.0/dz**2
 Lap = np.kron(Lx, np.eye(Nz)) + np.kron(np.eye(Nx), Lz)
+# ground row weighted by 1/2: symmetrises the Neumann row (see fit_and_visualize_pdf.py)
+W = np.ones((Nx, Nz)); W[:, 0] = 0.5
+Wv = W.flatten()
 
 
 def full_grid(psi2):
@@ -66,10 +70,10 @@ def build_V(a, bx, bz, x0, z0):
 def solve_fisher_density(a, bx, bz, x0, z0):
     """Ground state of -Lap + V/4 (the stationary Schroedinger equation)."""
     V = build_V(a, bx, bz, x0, z0)
-    H = -Lap + np.diag(0.25*V.flatten())
-    vals, vecs = eigh(H, subset_by_index=[0, 0])
+    H = -(Wv[:, None]*Lap) + np.diag(Wv*0.25*V.flatten())
+    vals, vecs = eigh(H, np.diag(Wv), subset_by_index=[0, 0])
     psi2 = (vecs[:, 0]**2).reshape(Nx, Nz)
-    psi2 /= psi2.sum()*cellsize
+    psi2 /= (psi2*W).sum()*cellsize
     return full_grid(psi2)
 
 
@@ -135,6 +139,8 @@ def build_table(data_xz):
                       x0=th[2], z0=th[3], k=4, negLogL=nll))
 
     df = pd.DataFrame(rows, columns=['row', 'a', 'bx', 'bz', 'x0', 'z0', 'k', 'negLogL'])
+    df['AIC'] = 2*df['k'] + 2*df['negLogL']
+    df['BIC'] = df['k']*np.log(len(data_xz)) + 2*df['negLogL']
     return df
 
 
