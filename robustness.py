@@ -16,8 +16,8 @@ at A_FIXED:
 Results of the splits are saved to robustness_splits.csv.
 """
 import json
+import time
 import numpy as np
-from multiprocessing import Pool
 from scipy.optimize import minimize
 
 import fit_and_visualize_pdf as S
@@ -65,11 +65,13 @@ if __name__ == '__main__':
     # full-data optima, used as starting points for every split
     th_S = fit_S(data, (2.56, 64.5, 0.0, 1.05))
     th_E = fit_E(data, (0.5, 0.5, 0.0, 1.05))
-    print('full data, Schroedinger:', np.round(th_S, 4))
+    print('full data, Schroedinger:', np.round(th_S, 4), flush=True)
 
     # 1. repeated 50/50 splits
-    with Pool(2) as pool:
-        rows = pool.map(one_split, [(k, data, th_S, th_E) for k in range(N_SPLITS)])
+    rows, t0 = [], time.time()
+    for k in range(N_SPLITS):
+        rows.append(one_split((k, data, th_S, th_E)))
+        print(f'  split {k + 1}/{N_SPLITS} done ({time.time() - t0:.0f} s)', flush=True)
     R = np.array(rows)
     cols = 'split,bx,bz,x0,z0,S_train,S_test,E_train,E_test'
     np.savetxt('robustness_splits.csv', R, delimiter=',', header=cols, comments='',
