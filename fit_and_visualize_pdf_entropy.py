@@ -72,6 +72,8 @@ z_full = np.linspace(0, b_height, nz)
 dx = x_full[1] - x_full[0]
 dz = z_full[1] - z_full[0]
 cellsize = dx * dz
+# trapezoidal weights, so the bilinearly interpolated density integrates to 1
+W = np.ones((nx, nz)); W[[0, -1], :] *= 0.5; W[:, [0, -1]] *= 0.5
 
 # No interior/boundary split needed here -- there's no PDE and no Dirichlet
 # condition to carve out, so we evaluate directly on the full grid.
@@ -89,7 +91,7 @@ def solve_maxent_density(V):
     logp = -V
     logp -= logp.max()   # numerical stability before exponentiating
     p = np.exp(logp)
-    p /= p.sum() * cellsize
+    p /= (p * W).sum() * cellsize
     return p
 
 
@@ -226,5 +228,8 @@ if __name__ == '__main__':
     res = minimize(nll_a, (1.0, *theta), method='Nelder-Mead',
                    bounds=[(0.0, 60.0), B_BOUNDS, B_BOUNDS, X0_BOUNDS, Z0_BOUNDS],
                    options={'xatol': 1e-5, 'fatol': 1e-4, 'maxiter': 4000, 'maxfev': 6000})
+    res = minimize(nll_a, res.x, method='Nelder-Mead',
+                   bounds=[(0.0, 60.0), B_BOUNDS, B_BOUNDS, X0_BOUNDS, Z0_BOUNDS],
+                   options={'xatol': 1e-6, 'fatol': 1e-5, 'maxiter': 4000, 'maxfev': 6000})
     print('free a: a = %.3f, bx = %.3f, bz = %.3f, x0 = %.4f, z0 = %.4f, -log L = %.2f'
           % (*res.x, res.fun))
